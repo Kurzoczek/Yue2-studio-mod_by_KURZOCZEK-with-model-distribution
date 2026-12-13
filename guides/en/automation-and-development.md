@@ -90,11 +90,31 @@ portable archive and the signed `latest.json` for the updater; it reads the sign
 `TAURI_SIGNING_PRIVATE_KEY` or `%USERPROFILE%\.tauri\yue2-studio.key`. Model weights are
 never part of a release.
 
-Linux packages are built on the release machine in an Ubuntu 22.04 container (glibc 2.35; Docker, under WSL on
+Linux packages can be built in an Ubuntu 22.04 container (glibc 2.35; Docker, under WSL on
 Windows): `scripts/build-linux-docker.sh <output folder>` builds the committed HEAD with
-`scripts/build-release-linux.sh` and checks that the engine starts. Only the .dmg is built on GitHub, by
-the `macOS build` workflow (`.github/workflows/release-unix.yml`, started by hand, optionally with a
-release tag to attach it to): there is no Mac on the release machine.
+`scripts/build-release-linux.sh` and checks that the engine starts.
+
+The `Release` GitHub Actions workflow builds Windows x64, Linux x64 and macOS ARM64, and
+publishes a GitHub Release only after all three builds succeed. Push a stable tag `vX.Y.Z`
+matching `desktop/src-tauri/tauri.conf.json`, or run the workflow manually with an existing
+matching tag. The tag must already exist and must not be moved during the build. A failed
+upload can leave a draft release; inspect and remove that draft before retrying. The separate
+`macOS build` workflow still supports a manual DMG-only build.
+
+Before the first release, generate a Tauri updater signing key pair and configure repository
+secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, plus the
+repository variable `TAURI_UPDATER_PUBKEY` containing the corresponding public key. Back up
+the private key and password securely and keep using the same key: losing or changing it
+prevents existing installations signed with that key from updating automatically. Releases
+from this fork use its own GitHub release URL; installations built with the original project's
+key or updater endpoint need a manual install to move to this fork. The macOS DMG is ad-hoc
+signed, not notarized. The hosted Windows and Linux builds need sufficient disk space and
+time for both CUDA toolkits and native builds.
+
+For example, after installing the desktop's npm dependencies, generate the key outside the
+repository with `npm --prefix desktop exec -- tauri signer generate -w <secure-key-path>`.
+Put the private key file's contents and its password in the two secrets, and the `.pub`
+file's contents in the variable. Never commit the private key.
 
 On macOS there is no packaged engine, so build it once from source (needs Xcode command line
 tools and CMake) and again whenever `engines/yue2-cpp-source.json` moves to a new commit:

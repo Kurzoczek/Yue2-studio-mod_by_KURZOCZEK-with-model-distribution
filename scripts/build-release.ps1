@@ -20,9 +20,9 @@ The updater signing key lives on the release machine:
   %USERPROFILE%\.tauri\yue2-studio.key, its .pub, and its password in
   yue2-studio.key.password beside them. This script reads all three.
 Set TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD /
-TAURI_UPDATER_PUBKEY to override (CI). The public half must match
-desktop/src-tauri/tauri.conf.json, or every update is rejected. Losing the
-private key ends automatic updates for everyone already running the studio.
+TAURI_UPDATER_PUBKEY to override (CI). The public half is embedded in the
+release and must match the private key, or updates are rejected. Losing or
+changing the private key ends automatic updates for existing installations.
 '@
 
 $keyFile = Join-Path $env:USERPROFILE '.tauri\yue2-studio.key'
@@ -161,7 +161,7 @@ try {
         platforms = [ordered]@{
             'windows-x86_64' = [ordered]@{
                 signature = $signature
-                url = "https://github.com/timoncool/YuE2-Studio/releases/download/v$Version/$assetName"
+                url = "https://github.com/Kurzoczek/Yue2-studio-mod_by_KURZOCZEK-with-model-distribution/releases/download/v$Version/$assetName"
             }
         }
     }

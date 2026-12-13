@@ -57,7 +57,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBNkU1RkQ0RThFNkNFMkEKUldRcXp1Ym8xRjl1R3VaSTRiVTNhVnNzRFFkaGFGMkNzbFRCL1J3TDdTY3JSaVZuT1FRT2pkZGQK",
       "endpoints": [
-        "https://github.com/timoncool/YuE2-Studio/releases/latest/download/latest.json"
+        "https://github.com/Kurzoczek/Yue2-studio-mod_by_KURZOCZEK-with-model-distribution/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

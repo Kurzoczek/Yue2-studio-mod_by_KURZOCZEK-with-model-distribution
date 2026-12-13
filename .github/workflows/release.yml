@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build, e.g. v5.5.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag and version
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a stable version tag vX.Y.Z"; exit 1; }
+          version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          [[ "$TAG" == "v$version" ]] || { echo "Tag does not match configured version $version"; exit 1; }
+          sha="$(git rev-parse HEAD)"
+          tag_sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          [[ "$sha" == "$tag_sha" ]] || { echo "Checkout does not match tag"; exit 1; }
+          if [[ "$EVENT_NAME" == push ]]; then
+            [[ "$sha" == "$(git rev-parse "$EVENT_SHA^{commit}")" ]] || { echo "Tag moved since the push"; exit 1; }
+          fi
+          printf 'tag=%s\nversion=%s\nsha=%s\n' "$TAG" "$version" "$sha" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - name: Check updater signing configuration
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          foreach ($name in 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'TAURI_UPDATER_PUBKEY') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "$name is not configured"
+            }
+          }
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install CUDA 12.9
+        id: cuda12
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.9.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "nvrtc", "nvrtc_dev"]'
+          use-github-cache: false
+      - name: Install CUDA 13
+        id: cuda13
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '13.0.2'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "nvrtc", "nvrtc_dev", "thrust", "crt", "nvvm", "nvptxcompiler"]'
+          use-github-cache: false
+      - name: Install Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.363.0
+          install_runtime: false
+          cache: false
+      - name: Install JavaScript dependencies
+        run: |
+          npm --prefix app ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix desktop ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build signed installer and portable archive
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          CUDA_PATH_V12_9: ${{ steps.cuda12.outputs.CUDA_PATH }}
+          CUDA_PATH: ${{ steps.cuda13.outputs.CUDA_PATH }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
+          & ./scripts/build-release.ps1 -Version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = "release/$env:VERSION"
+          foreach ($pattern in '*.exe', '*.exe.sig', '*.zip', 'latest.json') {
+            if (-not (Get-ChildItem -Path $dir -File -Filter $pattern)) { throw "Missing $pattern in $dir" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          if-no-files-found: error
+          path: |
+            release/${{ needs.prepare.outputs.version }}/*.exe
+            release/${{ needs.prepare.outputs.version }}/*.exe.sig
+            release/${{ needs.prepare.outputs.version }}/*.zip
+            release/${{ needs.prepare.outputs.version }}/latest.json
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and verify packages
+        run: bash scripts/build-linux-docker.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/linux-cache"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/*.deb
+            ${{ runner.temp }}/release/*.AppImage
+
+  macos:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Ninja
+        run: brew list ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build and verify DMG
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/build-release-macos.sh
+          product="$(node -p "require('./desktop/src-tauri/tauri.conf.json').productName")"
+          dmg="$(node scripts/release-target-dir.mjs)/bundle/dmg/${product}_${VERSION}_aarch64.dmg"
+          python3 scripts/check-macos-dmg.py "$dmg"
+          mkdir -p out
+          cp "$dmg" "out/YuE2-Studio-${VERSION}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          if-no-files-found: error
+          path: out/*.dmg
+
+  publish:
+    needs: [prepare, windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Ensure tag still names the built commit
+        env:
+          BUILT_SHA: ${{ needs.prepare.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$BUILT_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Create and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in release-assets/latest.json release-assets/*.exe release-assets/*.exe.sig \
+                      release-assets/*.zip release-assets/*.deb release-assets/*.AppImage release-assets/*.dmg; do
+            test -s "$file" || { echo "Missing or empty release asset: $file"; exit 1; }
+          done
+          gh release create "$TAG" release-assets/* --verify-tag --draft --title "$TAG" --generate-notes
+          gh release edit "$TAG" --draft=false
