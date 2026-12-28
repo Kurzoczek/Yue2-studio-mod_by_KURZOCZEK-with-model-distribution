@@ -40,6 +40,10 @@ jobs:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Privacy audit (source)
+        env:
+          SWARM_FORBIDDEN_IDENTIFIERS: ${{ secrets.SWARM_FORBIDDEN_IDENTIFIERS }}
+        run: python3 -B scripts/check-private-identifiers.py --source .
       - name: Validate tag and version
         id: version
         env:
@@ -130,6 +134,15 @@ jobs:
           foreach ($pattern in '*.exe', '*.exe.sig', '*.zip', 'latest.json') {
             if (-not (Get-ChildItem -Path $dir -File -Filter $pattern)) { throw "Missing $pattern in $dir" }
           }
+      - name: Privacy audit (release artifacts)
+        shell: pwsh
+        env:
+          SWARM_FORBIDDEN_IDENTIFIERS: ${{ secrets.SWARM_FORBIDDEN_IDENTIFIERS }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B scripts/check-private-identifiers.py --installer-format nsis --artifacts "release/$env:VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -152,6 +165,23 @@ jobs:
           persist-credentials: false
       - name: Build and verify packages
         run: bash scripts/build-linux-docker.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/linux-cache"
+      - name: Privacy audit (release artifacts)
+        shell: bash
+        env:
+          SWARM_FORBIDDEN_IDENTIFIERS: ${{ secrets.SWARM_FORBIDDEN_IDENTIFIERS }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/check-private-identifiers.py --artifacts "$RUNNER_TEMP/release"
+          for image in "$RUNNER_TEMP"/release/*.AppImage; do
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            chmod +x "$image"
+            (cd "$work" && env -u APPIMAGE_EXTRACT_AND_RUN "$image" --appimage-extract >/dev/null)
+            test -d "$work/squashfs-root"
+            python3 -B scripts/check-private-identifiers.py --artifacts "$work/squashfs-root"
+            rm -rf "$work"
+            trap - EXIT
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -191,6 +221,22 @@ jobs:
           python3 scripts/check-macos-dmg.py "$dmg"
           mkdir -p out
           cp "$dmg" "out/YuE2-Studio-${VERSION}-macos-arm64.dmg"
+      - name: Privacy audit (release artifacts)
+        shell: bash
+        env:
+          SWARM_FORBIDDEN_IDENTIFIERS: ${{ secrets.SWARM_FORBIDDEN_IDENTIFIERS }}
+        run: |
+          set -euo pipefail
+          for dmg in out/*.dmg; do
+            mount=$(mktemp -d)
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg" >/dev/null
+            trap 'hdiutil detach "$mount" >/dev/null || true; rmdir "$mount" 2>/dev/null || true' EXIT
+            test -n "$(find "$mount" -name '*.app' -print -quit)"
+            python3 -B scripts/check-private-identifiers.py --artifact "$dmg" --artifacts "$mount"
+            hdiutil detach "$mount" >/dev/null
+            rmdir "$mount" 2>/dev/null || true
+            trap - EXIT
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -217,6 +263,17 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+      - name: Privacy audit (release artifacts)
+        shell: bash
+        env:
+          SWARM_FORBIDDEN_IDENTIFIERS: ${{ secrets.SWARM_FORBIDDEN_IDENTIFIERS }}
+        run: |
+          set -euo pipefail
+          if ! command -v 7z >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends p7zip-full
+          fi
+          python3 -B scripts/check-private-identifiers.py --installer-format nsis --artifacts release-assets
       - name: Create and publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -242,6 +299,10 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+      - name: Privacy audit (source)
+        env:
+          SWARM_FORBIDDEN_IDENTIFIERS: ${{ secrets.SWARM_FORBIDDEN_IDENTIFIERS }}
+        run: python3 -B scripts/check-private-identifiers.py --source .
       - id: classify
         name: Check whether only the website changed
         env:
